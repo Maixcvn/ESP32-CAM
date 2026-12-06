@@ -2,7 +2,7 @@ const http = require('http');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
-const ESP_KEY = process.env.ESP_KEY || 'hoangmai2008'; // Phải khớp WS_PATH trong code ESP32
+const ESP_KEY = process.env.ESP_KEY || 'ESP_SECRET_123'; // Phải khớp WS_PATH trong code ESP32
 const VIEW_KEY = process.env.VIEW_KEY || '123456';       // Mật khẩu đăng nhập xem camera
 
 const viewers = new Set();
