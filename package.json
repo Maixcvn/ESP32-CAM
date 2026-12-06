@@ -1,5 +1,5 @@
 {
-  "name": "esp32-cam-live",
+  "name": "esp32-cam-vision-live",
   "version": "1.0.0",
   "main": "server.js",
   "scripts": {
