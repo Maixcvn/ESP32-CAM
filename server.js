@@ -1,9 +1,8 @@
 const http = require('http');
-const url = require('url');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
-const ESP_KEY = process.env.ESP_KEY || 'hoangmai2008'; // Phải khớp với WS_PATH trong code ESP32
+const ESP_KEY = process.env.ESP_KEY || 'hoangmai2008'; // Phải khớp WS_PATH trong code ESP32
 const VIEW_KEY = process.env.VIEW_KEY || '123456';       // Mật khẩu đăng nhập xem camera
 
 const viewers = new Set();
@@ -51,7 +50,6 @@ const VIEWER_HTML = `<!DOCTYPE html>
     }
     .app { max-width: 1240px; margin: 0 auto; }
 
-    /* Màn hình đăng nhập Glassmorphism */
     .auth-overlay {
       position: fixed; inset: 0; z-index: 50;
       background: rgba(7, 11, 20, 0.86); backdrop-filter: blur(18px);
@@ -375,4 +373,332 @@ const VIEWER_HTML = `<!DOCTYPE html>
         liveDot.classList.add('paused');
         liveText.textContent = 'PAUSED';
         playBtn.textContent = 'Xem tiếp';
-        pauseMsg.textContent = 'Luồng video đang tạm
+        pauseMsg.textContent = 'Luồng video đang tạm dừng';
+        pauseMsg.style.display = 'block';
+      } else {
+        liveDot.classList.remove('paused');
+        liveText.textContent = 'LIVE';
+        playBtn.textContent = 'Tạm dừng';
+        if (lastBlobUrl) {
+          img.style.display = 'block';
+          pauseMsg.style.display = 'none';
+        }
+      }
+    }
+
+    function applyStatus(d) {
+      document.getElementById('framesize').value = d.framesize;
+      document.getElementById('resBadge').textContent = String(d.framesize).toUpperCase();
+      document.getElementById('quality').value = d.quality;
+      document.getElementById('qualityVal').textContent = d.quality;
+      document.getElementById('brightness').value = d.brightness;
+      document.getElementById('brightnessVal').textContent = d.brightness;
+      document.getElementById('contrast').value = d.contrast;
+      document.getElementById('contrastVal').textContent = d.contrast;
+      document.getElementById('saturation').value = d.saturation;
+      document.getElementById('saturationVal').textContent = d.saturation;
+      document.getElementById('special_effect').value = d.special_effect;
+      document.getElementById('hmirror').checked = !!d.hmirror;
+      document.getElementById('vflip').checked = !!d.vflip;
+      document.getElementById('flash').value = d.flash;
+      document.getElementById('flashVal').textContent = Math.round(d.flash / 255 * 100) + '%';
+      flashQuickBtn.classList.toggle('active', d.flash > 0);
+      document.getElementById('ipLabel').textContent = d.ip || '--';
+      document.getElementById('rssiLabel').textContent = (d.rssi !== undefined ? d.rssi + ' dBm' : '--');
+      document.getElementById('ramLabel').textContent = (d.heap ? Math.round(d.heap / 1024) + ' KB' : '--');
+    }
+
+    function sendCmd(k, v) {
+      if (!ws || ws.readyState !== 1) {
+        notify('Chưa kết nối tới server');
+        return;
+      }
+      if (!camOnline) {
+        notify('ESP32-CAM đang ngoại tuyến');
+        return;
+      }
+      ws.send(k + '=' + v);
+    }
+
+    function connectWS(pass) {
+      clearTimeout(reconnectTimer);
+      if (ws) {
+        manualClose = true;
+        ws.close();
+      }
+      manualClose = false;
+      authErr.textContent = 'Đang kết nối...';
+
+      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const socket = new WebSocket(proto + location.host + '/view?key=' + encodeURIComponent(pass));
+      socket.binaryType = 'blob';
+      ws = socket;
+
+      let opened = false;
+
+      socket.onopen = function() {
+        opened = true;
+        savedPass = pass;
+        sessionStorage.setItem('cam_pass', pass);
+        authErr.textContent = '';
+        authOverlay.classList.add('hidden');
+        notify('Đã kết nối máy chủ Live');
+      };
+
+      socket.onmessage = function(ev) {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'esp_state') {
+              camOnline = !!msg.online;
+              updateVisualState();
+            } else if (msg.type === 'status') {
+              camOnline = true;
+              applyStatus(msg);
+              updateVisualState();
+            }
+          } catch (e) {}
+          return;
+        }
+
+        frameCount++;
+        if (isPaused) return;
+        camOnline = true;
+        lastBlob = ev.data;
+        const nextUrl = URL.createObjectURL(ev.data);
+        img.src = nextUrl;
+        img.style.display = 'block';
+        pauseMsg.style.display = 'none';
+        if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+        lastBlobUrl = nextUrl;
+        updateVisualState();
+      };
+
+      socket.onclose = function() {
+        camOnline = false;
+        updateVisualState();
+        if (manualClose) return;
+        if (!opened) {
+          sessionStorage.removeItem('cam_pass');
+          authOverlay.classList.remove('hidden');
+          authErr.textContent = 'Sai mật khẩu hoặc không thể kết nối!';
+        } else {
+          notify('Mất kết nối, đang thử lại...');
+          reconnectTimer = setTimeout(function() { connectWS(savedPass); }, 3000);
+        }
+      };
+    }
+
+    document.getElementById('loginBtn').onclick = function() {
+      const p = passInput.value.trim();
+      if (!p) { authErr.textContent = 'Vui lòng nhập mật khẩu'; return; }
+      connectWS(p);
+    };
+    passInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') document.getElementById('loginBtn').click();
+    });
+
+    document.getElementById('logoutBtn').onclick = function() {
+      manualClose = true;
+      sessionStorage.removeItem('cam_pass');
+      if (ws) ws.close();
+      passInput.value = '';
+      authErr.textContent = '';
+      authOverlay.classList.remove('hidden');
+    };
+
+    playBtn.onclick = function() {
+      isPaused = !isPaused;
+      updateVisualState();
+    };
+
+    document.getElementById('hudBtn').onclick = function(e) {
+      document.getElementById('hud').classList.toggle('hidden');
+      e.target.classList.toggle('active');
+    };
+
+    document.getElementById('fullBtn').onclick = function() {
+      const stage = document.getElementById('stage');
+      if (!document.fullscreenElement) stage.requestFullscreen();
+      else document.exitFullscreen();
+    };
+
+    document.getElementById('snapBtn').onclick = function() {
+      if (!lastBlob) { notify('Chưa có khung hình nào!'); return; }
+      const snapUrl = URL.createObjectURL(lastBlob);
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const name = 'cam-' + ts + '.jpg';
+      const a = document.createElement('a');
+      a.href = snapUrl;
+      a.download = name;
+      a.click();
+      document.getElementById('snapThumb').src = snapUrl;
+      document.getElementById('snapName').textContent = name;
+      document.getElementById('snapBox').style.display = 'flex';
+      notify('Đã lưu ảnh!');
+    };
+
+    flashQuickBtn.onclick = function() {
+      const slider = document.getElementById('flash');
+      const next = Number(slider.value) > 0 ? 0 : 140;
+      slider.value = next;
+      document.getElementById('flashVal').textContent = Math.round(next / 255 * 100) + '%';
+      flashQuickBtn.classList.toggle('active', next > 0);
+      sendCmd('flash', next);
+    };
+
+    document.getElementById('zoom').oninput = function(e) {
+      const z = (e.target.value / 10).toFixed(1);
+      img.style.transform = 'scale(' + z + ')';
+      document.getElementById('zoomVal').textContent = z + 'x';
+      document.getElementById('zoomBadge').textContent = z + 'x';
+    };
+
+    const presetMap = {
+      fast:     { framesize: 'qvga', quality: 18, label: 'QVGA' },
+      balanced: { framesize: 'vga',  quality: 16, label: 'VGA'  },
+      hd:       { framesize: 'svga', quality: 13, label: 'SVGA' }
+    };
+
+    document.querySelectorAll('.presets button').forEach(function(btn) {
+      btn.onclick = function() {
+        document.querySelectorAll('.presets button').forEach(function(b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        const p = presetMap[btn.dataset.preset];
+        document.getElementById('framesize').value = p.framesize;
+        document.getElementById('quality').value = p.quality;
+        document.getElementById('qualityVal').textContent = p.quality;
+        document.getElementById('resBadge').textContent = p.label;
+        sendCmd('framesize', p.framesize);
+        sendCmd('quality', p.quality);
+        notify('Đã chuyển sang chế độ ' + btn.textContent);
+      };
+    });
+
+    document.getElementById('framesize').onchange = function(e) {
+      document.getElementById('resBadge').textContent = e.target.value.toUpperCase();
+      sendCmd('framesize', e.target.value);
+    };
+    document.getElementById('special_effect').onchange = function(e) {
+      sendCmd('special_effect', e.target.value);
+    };
+    ['hmirror', 'vflip'].forEach(function(id) {
+      document.getElementById(id).onchange = function(e) {
+        sendCmd(id, e.target.checked ? 1 : 0);
+      };
+    });
+
+    ['flash', 'quality', 'brightness', 'contrast', 'saturation'].forEach(function(id) {
+      const el = document.getElementById(id);
+      const out = document.getElementById(id + 'Val');
+      el.oninput = function() {
+        out.textContent = id === 'flash' ? Math.round(el.value / 255 * 100) + '%' : el.value;
+        if (id === 'flash') flashQuickBtn.classList.toggle('active', Number(el.value) > 0);
+      };
+      el.onchange = function() { sendCmd(id, el.value); };
+    });
+
+    setInterval(function() {
+      document.getElementById('clockBadge').textContent = new Date().toLocaleTimeString('vi-VN');
+      fpsBadge.textContent = frameCount + ' FPS';
+      frameCount = 0;
+    }, 1000);
+
+    const cached = sessionStorage.getItem('cam_pass');
+    if (cached) connectWS(cached);
+  </script>
+</body>
+</html>`;
+
+const server = http.createServer((req, res) => {
+  const parsed = new URL(req.url, 'http://localhost');
+  if (parsed.pathname === '/health') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end('OK');
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(VIEWER_HTML);
+});
+
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const parsed = new URL(req.url, 'http://localhost');
+  const pathname = parsed.pathname;
+  const key = parsed.searchParams.get('key');
+
+  if (pathname === '/esp' && key === ESP_KEY) {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      if (espSocket && espSocket !== ws) espSocket.terminate();
+      espSocket = ws;
+      ws.isAlive = true;
+      ws.on('pong', () => { ws.isAlive = true; });
+
+      broadcastText(JSON.stringify({ type: 'esp_state', online: true }));
+      ws.send('get_status=1');
+      updateEspStreamState();
+
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) {
+          for (const client of viewers) {
+            if (client.readyState === 1 && client.bufferedAmount < 180000) {
+              client.send(data, { binary: true });
+            }
+          }
+        } else {
+          const text = data.toString();
+          if (text.startsWith('{"type":"status"')) lastStatusJson = text;
+          broadcastText(text);
+        }
+      });
+
+      ws.on('close', () => {
+        if (espSocket === ws) {
+          espSocket = null;
+          broadcastText(JSON.stringify({ type: 'esp_state', online: false }));
+        }
+      });
+    });
+  } else if (pathname === '/view' && key === VIEW_KEY) {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      viewers.add(ws);
+      ws.isAlive = true;
+      ws.on('pong', () => { ws.isAlive = true; });
+
+      const online = Boolean(espSocket && espSocket.readyState === 1);
+      ws.send(JSON.stringify({ type: 'esp_state', online }));
+      if (online) {
+        if (lastStatusJson) ws.send(lastStatusJson);
+        espSocket.send('get_status=1');
+      }
+      updateEspStreamState();
+
+      ws.on('message', (msg) => {
+        if (espSocket && espSocket.readyState === 1) {
+          espSocket.send(msg.toString());
+        }
+      });
+
+      ws.on('close', () => {
+        viewers.delete(ws);
+        updateEspStreamState();
+      });
+    });
+  } else {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+  }
+});
+
+setInterval(() => {
+  if (espSocket) {
+    if (!espSocket.isAlive) { espSocket.terminate(); espSocket = null; }
+    else { espSocket.isAlive = false; espSocket.ping(); }
+  }
+  for (const client of viewers) {
+    if (!client.isAlive) { client.terminate(); viewers.delete(client); }
+    else { client.isAlive = false; client.ping(); }
+  }
+}, 25000);
+
+server.listen(PORT, () => console.log('ESP32-CAM Vision Server running on port', PORT));
